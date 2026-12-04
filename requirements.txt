@@ -3,3 +3,4 @@ matplotlib==3.7.2
 numpy==1.25.1
 tqdm==4.65.0
 tornado
+windows-curses; sys_platform == "win32"
