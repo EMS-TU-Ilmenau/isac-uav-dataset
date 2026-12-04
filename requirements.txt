@@ -4,3 +4,4 @@ numpy==1.25.1
 tqdm==4.65.0
 tornado
 windows-curses; sys_platform == "win32"
+libtorrent>=2,<3

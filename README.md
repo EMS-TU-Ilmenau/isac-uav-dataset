@@ -4,17 +4,24 @@
 
 A full, interactive documentation for the dataset is available [here](https://ems-tu-ilmenau.github.io/isac-uav-dataset-docs/)!
 
-## Important
+## Download the dataset
 
-This repository contains scripts and code demos to work with the ISAC UAV Dataset from the EMS Group at TU Ilmenau.
-Please note that due to large filesizes of the dataset, this repository does not contain the actual dataset.
-Instead, the files are downloaded by the code in the `downloader.py` in this repository. 
-The [documentation](https://ems-tu-ilmenau.github.io/isac-uav-dataset-docs/) explains the download process in detail.
+Download the ISAC UAV Dataset's `refodat_derivate_00000109.torrent`
+descriptor from REFODAT and save it in this directory. Install the
+dependencies and start the downloader:
 
-To get the password, drop us a short email with your name, affiliation, and a short explanation how you want to use the dataset:
-- [steffen.schieler@tu-ilmenau.de](mailto:steffen.schieler@tu-ilmenau.de?subject=[ISAV-UAV-Dataset]) 
-- [reza.faramarzahangari@tu-ilmenau.de](mailto:reza.faramarzahangari@tu-ilmenau.de?subject=[ISAV-UAV-Dataset])
+```bash
+python -m pip install -r requirements.txt
+python downloader.py
+```
 
+Use the arrow keys to move, Space to select scenarios, and Enter to start.
+The downloader fetches the selected scenario archives via BitTorrent,
+extracts the HDF5 files, and verifies them against `scenarios.checksum`.
+
+Use `--torrent PATH` if the descriptor is saved elsewhere. For scripted
+downloads, use `--scenario 0to1_H15_V5` for one scenario or `--all` for
+the full dataset. Use `--output-dir PATH` to choose where to save the files.
 
 ## License
 This dataset (and all remote files associated with it) is licensed under the [Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International](https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode) License.

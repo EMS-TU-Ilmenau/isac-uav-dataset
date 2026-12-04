@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download REFODAT scenarios and verify their extracted HDF5 files."""
+"""Download REFODAT scenarios via BitTorrent and verify their extracted HDF5 files."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -7,11 +7,11 @@ import shutil
 import sys
 import tarfile
 import tempfile
-from urllib.parse import quote, urlsplit
-from urllib.request import urlopen
+import time
 
 
-BASE_URL = "https://refodat.de/servlets/MCRFileNodeServlet/refodat_derivate_00000109/"
+DEFAULT_TORRENT = Path("refodat_derivate_00000109.torrent")
+STALL_TIMEOUT = 120
 DEFAULT_MANIFEST = Path(__file__).with_name("scenarios.checksum")
 
 
@@ -87,7 +87,7 @@ def matches_checksum(path, expected):
     return digest.hexdigest() == expected
 
 
-def download_archive(archive, checksums, args):
+def files_to_download(archive, checksums, args):
     missing = {
         name: checksum for name, checksum in checksums.items()
         if args.overwrite or not (args.output_dir / name).is_file()
@@ -95,45 +95,122 @@ def download_archive(archive, checksums, args):
     }
     if not missing:
         print(f"{archive}: existing files verified", flush=True)
+    return missing
+
+
+def torrent_archives(info, wanted):
+    files = info.files()
+    archives = {}
+    for index in range(files.num_files()):
+        path = Path(files.file_path(index))
+        if path.name not in wanted:
+            continue
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError(f"Invalid archive path in torrent: {path}")
+        if path.name in archives:
+            raise ValueError(f"Ambiguous archive name in torrent: {path.name}")
+        archives[path.name] = (index, path)
+    absent = sorted(wanted - archives.keys())
+    if absent:
+        raise ValueError(f"Selected archives are missing from the torrent: {', '.join(absent)}")
+    return archives
+
+
+def download_torrent(session, info, indices, destination):
+    priorities = [0] * info.num_files()
+    for index in indices:
+        priorities[index] = 4
+    handle = session.add_torrent({
+        "ti": info,
+        "save_path": str(destination.resolve()),
+        "file_priorities": priorities,
+    })
+    last_progress = time.monotonic()
+    last_done = 0
+    last_message = last_progress
+    try:
+        while True:
+            status = handle.status()
+            if status.errc.value():
+                raise RuntimeError(status.errc.message())
+            if status.is_finished:
+                print("Torrent download complete.", flush=True)
+                return
+            now = time.monotonic()
+            if status.total_wanted_done > last_done:
+                last_done = status.total_wanted_done
+                last_progress = now
+            if now - last_message >= 5:
+                print(f"Torrent download: {status.progress:.1%}", flush=True)
+                last_message = now
+            if now - last_progress >= STALL_TIMEOUT:
+                raise RuntimeError(
+                    f"Torrent made no progress for {STALL_TIMEOUT} seconds. "
+                    "Check that the REFODAT web seed or torrent peers are reachable."
+                )
+            time.sleep(0.5)
+    finally:
+        session.remove_torrent(handle)
+
+
+def extract_archive(downloaded, checksums, staging, output_dir):
+    with tarfile.open(downloaded, mode="r:bz2") as bundle:
+        for name, checksum in checksums.items():
+            member = bundle.getmember(name)
+            if not member.isfile():
+                raise ValueError(f"{name} is not a regular file in {downloaded.name}")
+            with bundle.extractfile(member) as source, (staging / name).open("wb") as target:
+                shutil.copyfileobj(source, target)
+            if not matches_checksum(staging / name, checksum):
+                raise ValueError(f"SHA-256 mismatch for {name}")
+    for name in checksums:
+        (staging / name).replace(output_dir / name)
+    print(f"{downloaded.name}: files verified", flush=True)
+
+
+def download_scenarios(scenarios, selected, args):
+    jobs = []
+    for scenario in selected:
+        needed = {}
+        for archive, checksums in scenarios[scenario].items():
+            missing = files_to_download(archive, checksums, args)
+            if missing:
+                needed[f"{archive}.tar.bz2"] = missing
+        if needed:
+            jobs.append((scenario, needed))
+    if not jobs:
         return
 
-    archive_name = f"{archive}.tar.bz2"
-    url = f"{args.base_url.rstrip('/')}/{quote(archive_name, safe='')}"
-    with tempfile.TemporaryDirectory(dir=args.output_dir) as temporary_dir:
-        staging = Path(temporary_dir)
-        local_archive = args.archive_dir / archive_name if args.archive_dir else None
-        if local_archive is not None:
-            downloaded = local_archive
-            print(f"{archive}: checking local archive", flush=True)
-        else:
-            downloaded = staging / archive_name
-            print(f"{archive}: downloading from REFODAT", flush=True)
-            with urlopen(url, timeout=60) as response:
-                if urlsplit(response.geturl()).path.rstrip("/") == "/pow-challenge":
-                    raise ValueError(
-                        f"REFODAT requires a browser security check for {archive_name}. "
-                        f"Open {url} in a browser and pass the download folder with --archive-dir."
-                    )
-                header = response.read(3)
-                if header != b"BZh":
-                    raise ValueError(f"REFODAT did not return a bzip2 archive for {archive_name}: {url}")
-                with downloaded.open("wb") as stream:
-                    stream.write(header)
-                    shutil.copyfileobj(response, stream)
-        with tarfile.open(downloaded, mode="r:bz2") as bundle:
-            for name, checksum in missing.items():
-                member = bundle.getmember(name)
-                if not member.isfile():
-                    raise ValueError(f"{name} is not a regular file in {archive_name}")
-                with bundle.extractfile(member) as source, (staging / name).open("wb") as target:
-                    shutil.copyfileobj(source, target)
-                if not matches_checksum(staging / name, checksum):
-                    raise ValueError(f"SHA-256 mismatch for {name}")
-        for name in missing:
-            (staging / name).replace(args.output_dir / name)
-        if args.no_cleanup and local_archive is None:
-            downloaded.replace(args.output_dir / archive_name)
-    print(f"{archive}: files verified", flush=True)
+    if not args.torrent.is_file():
+        raise ValueError(
+            f"Torrent file not found: {args.torrent}. "
+            "Supply the ISAC UAV Dataset .torrent file with --torrent."
+        )
+    try:
+        import libtorrent
+    except ImportError as error:
+        raise ValueError("Torrent downloading requires libtorrent. Install requirements.txt.") from error
+
+    info = libtorrent.torrent_info(str(args.torrent))
+    wanted = {name for _, needed in jobs for name in needed}
+    archives = torrent_archives(info, wanted)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    for scenario, needed in jobs:
+        print(f"{scenario}: downloading {len(needed)} archive(s) via BitTorrent", flush=True)
+        with tempfile.TemporaryDirectory(dir=args.output_dir) as temporary_dir:
+            staging = Path(temporary_dir)
+            payload = staging / "torrent"
+            # Close the session before extracting so pending disk writes are flushed.
+            session = libtorrent.session()
+            try:
+                download_torrent(session, info, [archives[name][0] for name in needed], payload)
+            finally:
+                del session
+            for name, checksums in needed.items():
+                downloaded = payload / archives[name][1]
+                extract_archive(downloaded, checksums, staging, args.output_dir)
+                if args.no_cleanup:
+                    downloaded.replace(args.output_dir / name)
 
 
 def main():
@@ -143,8 +220,10 @@ def main():
     selection.add_argument("--all", action="store_true", help="Download every scenario")
     parser.add_argument("--output-dir", type=Path, default=Path.cwd())
     parser.add_argument("--shasum-file", type=Path, default=DEFAULT_MANIFEST)
-    parser.add_argument("--base-url", default=BASE_URL, help="REFODAT download directory URL")
-    parser.add_argument("--archive-dir", type=Path, help="Use archives already downloaded to this directory")
+    parser.add_argument(
+        "--torrent", type=Path, default=DEFAULT_TORRENT,
+        help=f"REFODAT .torrent file (default: {DEFAULT_TORRENT})",
+    )
     parser.add_argument("-nc", "--no-cleanup", action="store_true", help="Keep downloaded archives")
     parser.add_argument("-o", "--overwrite", action="store_true", help="Download and replace existing files")
     args = parser.parse_args()
@@ -161,12 +240,8 @@ def main():
         else:
             selected = choose_scenarios(list(scenarios))
 
-        if selected:
-            args.output_dir.mkdir(parents=True, exist_ok=True)
-        for scenario in selected:
-            for archive, checksums in scenarios[scenario].items():
-                download_archive(archive, checksums, args)
-    except (OSError, EOFError, ValueError, KeyError, tarfile.TarError) as error:
+        download_scenarios(scenarios, selected, args)
+    except (OSError, EOFError, ValueError, KeyError, RuntimeError, tarfile.TarError) as error:
         print(f"Download failed: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
