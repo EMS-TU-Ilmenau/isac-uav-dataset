@@ -10,7 +10,7 @@ import tempfile
 import time
 
 
-DEFAULT_TORRENT = Path("refodat_derivate_00000109.torrent")
+TORRENT_PATH = Path(__file__).resolve().with_name("refodat_derivate_00000109.torrent")
 STALL_TIMEOUT = 120
 DEFAULT_MANIFEST = Path(__file__).with_name("scenarios.checksum")
 
@@ -181,17 +181,17 @@ def download_scenarios(scenarios, selected, args):
     if not jobs:
         return
 
-    if not args.torrent.is_file():
+    if not TORRENT_PATH.is_file():
         raise ValueError(
-            f"Torrent file not found: {args.torrent}. "
-            "Supply the ISAC UAV Dataset .torrent file with --torrent."
+            f"Torrent file not found: {TORRENT_PATH}. "
+            "Save the ISAC UAV Dataset .torrent file next to downloader.py."
         )
     try:
         import libtorrent
     except ImportError as error:
         raise ValueError("Torrent downloading requires libtorrent. Install requirements.txt.") from error
 
-    info = libtorrent.torrent_info(str(args.torrent))
+    info = libtorrent.torrent_info(str(TORRENT_PATH))
     wanted = {name for _, needed in jobs for name in needed}
     archives = torrent_archives(info, wanted)
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -220,10 +220,6 @@ def main():
     selection.add_argument("--all", action="store_true", help="Download every scenario")
     parser.add_argument("--output-dir", type=Path, default=Path.cwd())
     parser.add_argument("--shasum-file", type=Path, default=DEFAULT_MANIFEST)
-    parser.add_argument(
-        "--torrent", type=Path, default=DEFAULT_TORRENT,
-        help=f"REFODAT .torrent file (default: {DEFAULT_TORRENT})",
-    )
     parser.add_argument("-nc", "--no-cleanup", action="store_true", help="Keep downloaded archives")
     parser.add_argument("-o", "--overwrite", action="store_true", help="Download and replace existing files")
     args = parser.parse_args()

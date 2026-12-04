@@ -7,7 +7,7 @@ A full, interactive documentation for the dataset is available [here](https://em
 ## Download the dataset
 
 Download the ISAC UAV Dataset's `refodat_derivate_00000109.torrent`
-descriptor from REFODAT and save it in this directory. Install the
+descriptor from REFODAT and save it next to `downloader.py`. Install the
 dependencies and start the downloader:
 
 ```bash
@@ -19,8 +19,7 @@ Use the arrow keys to move, Space to select scenarios, and Enter to start.
 The downloader fetches the selected scenario archives via BitTorrent,
 extracts the HDF5 files, and verifies them against `scenarios.checksum`.
 
-Use `--torrent PATH` if the descriptor is saved elsewhere. For scripted
-downloads, use `--scenario 0to1_H15_V5` for one scenario or `--all` for
+For scripted downloads, use `--scenario 0to1_H15_V5` for one scenario or `--all` for
 the full dataset. Use `--output-dir PATH` to choose where to save the files.
 
 ## License
