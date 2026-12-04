@@ -8,9 +8,14 @@ import sys
 import tarfile
 import tempfile
 import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 
-TORRENT_PATH = Path(__file__).resolve().with_name("refodat_derivate_00000109.torrent")
+REFODAT_DERIVATE = "refodat_derivate_00000109"
+TORRENT_PATH = Path(__file__).resolve().with_name(f"{REFODAT_DERIVATE}.torrent")
+TORRENT_URL = f"https://refodat.de/servlets/GetTorrentServlet?derivateId={REFODAT_DERIVATE}"
+MAX_TORRENT_BYTES = 32 * 1024 * 1024
 STALL_TIMEOUT = 120
 DEFAULT_MANIFEST = Path(__file__).with_name("scenarios.checksum")
 
@@ -98,6 +103,30 @@ def files_to_download(archive, checksums, args):
     return missing
 
 
+def load_torrent(libtorrent):
+    if TORRENT_PATH.is_file():
+        return libtorrent.torrent_info(str(TORRENT_PATH))
+
+    print("Fetching the torrent descriptor from REFODAT", flush=True)
+    request = Request(TORRENT_URL, headers={"User-Agent": "ISAC-UAV-Dataset downloader"})
+    try:
+        with urlopen(request, timeout=30) as response:
+            if response.headers.get_content_type() == "text/html":
+                raise ValueError("REFODAT returned a web page instead of the torrent descriptor.")
+            descriptor = response.read(MAX_TORRENT_BYTES + 1)
+    except HTTPError as error:
+        if error.code == 404:
+            raise ValueError("The torrent descriptor is not yet available on REFODAT.") from error
+        raise
+
+    if len(descriptor) > MAX_TORRENT_BYTES:
+        raise ValueError("The REFODAT torrent descriptor exceeds the download size limit.")
+    try:
+        return libtorrent.torrent_info(libtorrent.bdecode(descriptor))
+    except (RuntimeError, ValueError, TypeError) as error:
+        raise ValueError("REFODAT returned an invalid torrent descriptor.") from error
+
+
 def torrent_archives(info, wanted):
     files = info.files()
     archives = {}
@@ -181,17 +210,12 @@ def download_scenarios(scenarios, selected, args):
     if not jobs:
         return
 
-    if not TORRENT_PATH.is_file():
-        raise ValueError(
-            f"Torrent file not found: {TORRENT_PATH}. "
-            "Save the ISAC UAV Dataset .torrent file next to downloader.py."
-        )
     try:
         import libtorrent
     except ImportError as error:
         raise ValueError("Torrent downloading requires libtorrent. Install requirements.txt.") from error
 
-    info = libtorrent.torrent_info(str(TORRENT_PATH))
+    info = load_torrent(libtorrent)
     wanted = {name for _, needed in jobs for name in needed}
     archives = torrent_archives(info, wanted)
     args.output_dir.mkdir(parents=True, exist_ok=True)
