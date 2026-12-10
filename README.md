@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://zenodo.org/badge/latestdoi/686893926"><img src="https://zenodo.org/badge/686893926.svg" alt="DOI"></a>
+  <a href="https://doi.org/10.71758/refodat.19"><img src="https://img.shields.io/badge/DOI-10.71758%2Frefodat.19-blue" alt="REFODAT DOI: 10.71758/refodat.19"></a>
 </p>
 
 ## Download the dataset
