@@ -1,5 +1,8 @@
-h5py==3.9.0
-matplotlib==3.7.2
-numpy==1.25.1
-tqdm==4.65.0
+h5py
+matplotlib
+numpy
+tqdm
 tornado
+windows-curses; sys_platform == "win32"
+# Use the 2.x API; avoid unverified compatibility with libtorrent 1.x or future 3.x releases.
+libtorrent>=2,<3
