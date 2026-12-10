@@ -58,7 +58,12 @@ def choose_scenarios(names):
             height, width = screen.getmaxyx()
             screen.erase()
             if height >= 4 and width >= 2:
-                screen.addnstr(0, 0, "Up/Down: move | Space: toggle | Enter: download | Esc: cancel", width - 1)
+                screen.addnstr(
+                    0,
+                    0,
+                    "Up/Down: move | Space: toggle | A: all/none | Enter: download | Esc: cancel",
+                    width - 1,
+                )
                 visible = height - 2
                 start = min(max(0, cursor - visible + 1), max(0, len(names) - visible))
                 for row, name in enumerate(names[start:start + visible], start=1):
@@ -76,7 +81,12 @@ def choose_scenarios(names):
                 cursor = min(len(names) - 1, cursor + 1)
             elif key == ord(" "):
                 selected.symmetric_difference_update({cursor})
-            elif key in (curses.KEY_ENTER, 10, 13) and selected:
+            elif key in (ord("a"), ord("A")):
+                if len(selected) == len(names):
+                    selected.clear()
+                else:
+                    selected.update(range(len(names)))
+            elif key in (curses.KEY_ENTER, 10, 13):
                 return [name for index, name in enumerate(names) if index in selected]
             elif key == 27:
                 return []
