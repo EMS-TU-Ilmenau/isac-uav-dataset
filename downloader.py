@@ -2,6 +2,7 @@
 """Download REFODAT scenarios via BitTorrent and verify their extracted HDF5 files."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -10,6 +11,8 @@ import tempfile
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+from tqdm import tqdm
 
 
 REFODAT_DERIVATE = "refodat_derivate_00000109"
@@ -127,8 +130,8 @@ def load_torrent(libtorrent):
         raise ValueError("REFODAT returned an invalid torrent descriptor.") from error
 
 
-def torrent_archives(info, wanted):
-    files = info.files()
+def torrent_archives(libtorrent, info, wanted):
+    files = libtorrent.filenames(info.layout(), libtorrent.renamed_files())
     archives = {}
     for index in range(files.num_files()):
         path = Path(files.file_path(index))
@@ -145,44 +148,46 @@ def torrent_archives(info, wanted):
     return archives
 
 
-def download_torrent(session, info, indices, destination):
+def download_torrent(libtorrent, session, info, indices, destination):
     priorities = [0] * info.num_files()
     for index in indices:
         priorities[index] = 4
-    handle = session.add_torrent({
-        "ti": info,
-        "save_path": str(destination.resolve()),
-        "file_priorities": priorities,
-    })
+    params = libtorrent.add_torrent_params()
+    params.ti = info
+    params.save_path = str(destination.resolve())
+    params.file_priorities = priorities
+    handle = session.add_torrent(params)
     last_progress = time.monotonic()
     last_done = 0
-    last_message = last_progress
     try:
-        while True:
-            status = handle.status()
-            if status.errc.value():
-                raise RuntimeError(status.errc.message())
-            if status.is_finished:
-                print("Torrent download complete.", flush=True)
-                return
-            now = time.monotonic()
-            if status.total_wanted_done > last_done:
-                last_done = status.total_wanted_done
-                last_progress = now
-            if now - last_message >= 5:
-                print(f"Torrent download: {status.progress:.1%}", flush=True)
-                last_message = now
-            if now - last_progress >= STALL_TIMEOUT:
-                raise RuntimeError(
-                    f"Torrent made no progress for {STALL_TIMEOUT} seconds. "
-                    "Check that the REFODAT web seed or torrent peers are reachable."
-                )
-            time.sleep(0.5)
+        status = handle.status()
+        with tqdm(
+            total=status.total_wanted,
+            unit="B",
+            unit_scale=True,
+            unit_divisor=1024,
+        ) as progress:
+            while True:
+                status = handle.status()
+                if status.errc.value():
+                    raise RuntimeError(status.errc.message())
+                if status.total_wanted_done > last_done:
+                    progress.update(status.total_wanted_done - last_done)
+                    last_done = status.total_wanted_done
+                    last_progress = time.monotonic()
+                if status.is_finished:
+                    break
+                if time.monotonic() - last_progress >= STALL_TIMEOUT:
+                    raise RuntimeError(
+                        f"Torrent made no progress for {STALL_TIMEOUT} seconds. "
+                        "Check that the REFODAT web seed or torrent peers are reachable."
+                    )
+                time.sleep(0.5)
     finally:
         session.remove_torrent(handle)
 
 
-def extract_archive(downloaded, checksums, staging, output_dir):
+def extract_archive(downloaded, checksums, staging, output_dir, progress):
     with tarfile.open(downloaded, mode="r:bz2") as bundle:
         for name, checksum in checksums.items():
             member = bundle.getmember(name)
@@ -192,9 +197,9 @@ def extract_archive(downloaded, checksums, staging, output_dir):
                 shutil.copyfileobj(source, target)
             if not matches_checksum(staging / name, checksum):
                 raise ValueError(f"SHA-256 mismatch for {name}")
+            progress.update(1)
     for name in checksums:
         (staging / name).replace(output_dir / name)
-    print(f"{downloaded.name}: files verified", flush=True)
 
 
 def download_scenarios(scenarios, selected, args):
@@ -217,24 +222,85 @@ def download_scenarios(scenarios, selected, args):
 
     info = load_torrent(libtorrent)
     wanted = {name for _, needed in jobs for name in needed}
-    archives = torrent_archives(info, wanted)
+    archives = torrent_archives(libtorrent, info, wanted)
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    for scenario, needed in jobs:
-        print(f"{scenario}: downloading {len(needed)} archive(s) via BitTorrent", flush=True)
-        with tempfile.TemporaryDirectory(dir=args.output_dir) as temporary_dir:
-            staging = Path(temporary_dir)
-            payload = staging / "torrent"
-            # Close the session before extracting so pending disk writes are flushed.
-            session = libtorrent.session()
-            try:
-                download_torrent(session, info, [archives[name][0] for name in needed], payload)
-            finally:
-                del session
-            for name, checksums in needed.items():
-                downloaded = payload / archives[name][1]
-                extract_archive(downloaded, checksums, staging, args.output_dir)
-                if args.no_cleanup:
-                    downloaded.replace(args.output_dir / name)
+    print(f"\n======== Stage 1/2: {'Download'.center(15)} ========", flush=True)
+    with tempfile.TemporaryDirectory(dir=args.output_dir) as temporary_dir:
+        staging = Path(temporary_dir)
+        payload = staging / "torrent"
+        # Close the session before extracting so pending disk writes are flushed.
+        session = libtorrent.session()
+        try:
+            download_torrent(
+                libtorrent,
+                session,
+                info,
+                [archives[name][0] for name in wanted],
+                payload,
+            )
+        finally:
+            del session
+
+        validation_count = sum(
+            len(checksums)
+            for _, needed in jobs
+            for checksums in needed.values()
+        )
+        print("\n======== Stage 2/2: File Validation ========", flush=True)
+        with tqdm(total=validation_count, unit="file") as progress:
+            for _, needed in jobs:
+                for name, checksums in needed.items():
+                    downloaded = payload / archives[name][1]
+                    extract_archive(downloaded, checksums, staging, args.output_dir, progress)
+                    if args.no_cleanup:
+                        downloaded.replace(args.output_dir / name)
+
+
+def print_welcome():
+    print(
+        """
+ISAC-UAV-DATASET
+----------------
+REFODAT downloader
+
+Welcome! I'll download your selected files via BitTorrent and verify their SHA-256 checksums.
+
+If the download stalls, your network may block BitTorrent traffic. You can find the dataset for manual download at:
+https://refodat.de/
+
+----------------
+If you encounter technical issues, please contact:
+
+Steffen Schieler | steffen.schieler@tu-ilmenau.de
+Electronic Measurements and Signal Processing Group (EMS)
+Technische Universität Ilmenau
+
+""",
+        flush=True,
+    )
+
+
+def wait_for_keypress():
+    if not sys.stdin.isatty():
+        return
+
+    print("Press any key to continue...", end="", flush=True)
+    if os.name == "nt":
+        import msvcrt
+
+        msvcrt.getch()
+    else:
+        import termios
+        import tty
+
+        fd = sys.stdin.fileno()
+        previous = termios.tcgetattr(fd)
+        try:
+            tty.setraw(fd)
+            sys.stdin.read(1)
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, previous)
+    print(flush=True)
 
 
 def main():
@@ -247,6 +313,8 @@ def main():
     parser.add_argument("-nc", "--no-cleanup", action="store_true", help="Keep downloaded archives")
     parser.add_argument("-o", "--overwrite", action="store_true", help="Download and replace existing files")
     args = parser.parse_args()
+    print_welcome()
+    wait_for_keypress()
 
     try:
         scenarios = load_manifest(args.shasum_file)
